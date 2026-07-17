@@ -1,0 +1,20 @@
+#!/usr/bin/env lua
+
+local executable = arg[0]
+local bin_directory = executable:match("^(.*)/[^/]+$") or "."
+local project_root = bin_directory .. "/.."
+
+package.path = table.concat({
+	project_root .. "/src/?.lua",
+	project_root .. "/src/?/init.lua",
+	package.path,
+}, ";")
+
+local app = require("loclass_cockpit.app")
+
+if type(app.run) ~= "function" then
+	io.stderr:write("loclass-cockpit: Das Modul loclass_cockpit.app " .. "exportiert keine run()-Funktion.\n")
+	os.exit(1)
+end
+
+os.exit(app.run(arg))
