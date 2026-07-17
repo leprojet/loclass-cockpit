@@ -1,6 +1,7 @@
 local config = require("loclass_cockpit.config")
 local filesystem = require("loclass_cockpit.filesystem")
 local input = require("loclass_cockpit.input")
+local loclass = require("loclass_cockpit.loclass")
 local picker = require("loclass_cockpit.picker")
 local process = require("loclass_cockpit.process")
 local starter = require("loclass_cockpit.starter")
@@ -40,7 +41,11 @@ local function editor_command()
 end
 
 local function open_document(document)
-	local command = string.format("%s %s", editor_command(), process.shell_quote(document.entry_file))
+	local command = string.format(
+		"%s %s",
+		editor_command(),
+		process.shell_quote(document.entry_file)
+	)
 
 	return process.run(command)
 end
@@ -62,12 +67,20 @@ local function build_document(document)
 
 	print(string.format("\nBaue Dokument: %s\n", document.name))
 
-	local exit_code = process.run_in_directory(document.directory, command)
+	local exit_code = process.run_in_directory(
+		document.directory,
+		command
+	)
 
 	if exit_code == 0 then
 		print("\nBuild erfolgreich.")
 	else
-		print_error(string.format("Build mit Exit-Code %d fehlgeschlagen.", exit_code))
+		print_error(
+			string.format(
+				"Build mit Exit-Code %d fehlgeschlagen.",
+				exit_code
+			)
+		)
 	end
 
 	wait_for_enter()
@@ -86,7 +99,11 @@ local function open_output(document)
 		viewer = "xdg-open"
 	end
 
-	local command = string.format("%s %s", viewer, process.shell_quote(document.pdf))
+	local command = string.format(
+		"%s %s",
+		viewer,
+		process.shell_quote(document.pdf)
+	)
 
 	process.run(command)
 end
@@ -101,6 +118,169 @@ local function valid_directory_name(value)
 	end
 
 	return value:match("^[a-z0-9][a-z0-9-]*$") ~= nil
+end
+
+local function show_packages()
+	local packages, error_message = loclass.list_packages()
+
+	if not packages then
+		print_error(
+			error_message
+				or "Installierte Packages konnten nicht abgefragt werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	print("\nInstallierte loclass-Packages")
+	print("----------------------------")
+
+	if #packages == 0 then
+		print("Keine optionalen Packages installiert.")
+	else
+		for _, package_id in ipairs(packages) do
+			print("  • " .. package_id)
+		end
+	end
+
+	print()
+	print("CLI: " .. loclass.command())
+
+	wait_for_enter()
+end
+
+local function show_manifest(document)
+	local output, error_message = loclass.show_manifest(
+		document.entry_file
+	)
+
+	if not output then
+		print_error(
+			error_message or "Das Manifest konnte nicht gelesen werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	print()
+	print("Manifest: " .. document.name)
+	print(string.rep("-", 10 + #document.name))
+	print(output)
+
+	wait_for_enter()
+end
+
+local function collect_boolean_value(field)
+	if field.required then
+		local enabled = input.confirm(field.label, false)
+
+		return enabled and "true" or "false"
+	end
+
+	local value = input.prompt(
+		field.label .. " (true/false, leer = nicht setzen)"
+	)
+
+	if value == nil then
+		return ""
+	end
+
+	value = value:lower()
+
+	if value ~= "true" and value ~= "false" then
+		return nil,
+			"Für " .. field.label .. " ist nur true oder false zulässig."
+	end
+
+	return value
+end
+
+local function collect_field_value(field)
+	if field.field_type == "choice" then
+		return picker.choose_value(
+			field.label,
+			field.choices,
+			field.required
+		)
+	end
+
+	if field.field_type == "boolean" then
+		return collect_boolean_value(field)
+	end
+
+	local suffix = ""
+
+	if not field.required then
+		suffix = " (leer = nicht setzen)"
+	end
+
+	local value = input.prompt(field.label .. suffix)
+
+	if value == nil then
+		if field.required then
+			return nil,
+				"Das Pflichtfeld "
+					.. field.label
+					.. " wurde nicht ausgefüllt."
+		end
+
+		return ""
+	end
+
+	return value
+end
+
+local function collect_package_configuration(package_id)
+	local fields, schema_error = loclass.describe_package(package_id)
+
+	if not fields then
+		return nil, schema_error
+	end
+
+	local assignments = {}
+
+	for _, field in ipairs(fields) do
+		local value, value_error = collect_field_value(field)
+
+		if value_error then
+			return nil, value_error
+		end
+
+		if value == nil then
+			return nil,
+				"Die Konfiguration von "
+					.. package_id
+					.. " wurde abgebrochen."
+		end
+
+		if value ~= "" then
+			table.insert(assignments, field.name .. "=" .. value)
+		elseif field.required then
+			return nil,
+				"Das Pflichtfeld "
+					.. field.label
+					.. " wurde nicht ausgefüllt."
+		end
+	end
+
+	return assignments
+end
+
+local function collect_package_configurations(package_ids)
+	local configurations = {}
+
+	for _, package_id in ipairs(package_ids) do
+		local assignments, error_message =
+			collect_package_configuration(package_id)
+
+		if not assignments then
+			return nil, error_message
+		end
+
+		configurations[package_id] = assignments
+	end
+
+	return configurations
 end
 
 local function create_document(root)
@@ -118,15 +298,23 @@ local function create_document(root)
 	local suggested_name = input.slugify(title)
 
 	if suggested_name == "" then
-		print_error("Aus dem Titel konnte kein Verzeichnisname gebildet werden.")
+		print_error(
+			"Aus dem Titel konnte kein Verzeichnisname gebildet werden."
+		)
 		wait_for_enter()
 		return nil
 	end
 
-	local directory_name = input.prompt("Verzeichnisname", suggested_name)
+	local directory_name = input.prompt(
+		"Verzeichnisname",
+		suggested_name
+	)
 
 	if not valid_directory_name(directory_name) then
-		print_error("Der Verzeichnisname darf nur Kleinbuchstaben, " .. "Ziffern und Bindestriche enthalten.")
+		print_error(
+			"Der Verzeichnisname darf nur Kleinbuchstaben, "
+				.. "Ziffern und Bindestriche enthalten."
+		)
 		wait_for_enter()
 		return nil
 	end
@@ -139,10 +327,60 @@ local function create_document(root)
 		return nil
 	end
 
+	local available_packages, package_error = loclass.list_packages()
+
+	if not available_packages then
+		print_error(
+			package_error
+				or "Installierte Packages konnten nicht abgefragt werden."
+		)
+		wait_for_enter()
+		return nil
+	end
+
+	local selected_packages, picker_error =
+		picker.choose_packages(available_packages)
+
+	if not selected_packages then
+		print_error(
+			picker_error or "Die Package-Auswahl ist fehlgeschlagen."
+		)
+		wait_for_enter()
+		return nil
+	end
+
+	local package_configurations, configuration_error =
+		collect_package_configurations(selected_packages)
+
+	if not package_configurations then
+		print_error(
+			configuration_error
+				or "Die Package-Konfiguration ist fehlgeschlagen."
+		)
+		wait_for_enter()
+		return nil
+	end
+
 	print()
-	print("Titel:      " .. title)
-	print("Verzeichnis:" .. " " .. destination)
-	print("Starter:    " .. starter_source())
+	print("Titel:       " .. title)
+	print("Verzeichnis: " .. destination)
+	print("Starter:     " .. starter_source())
+	print("Packages:")
+
+	if #selected_packages == 0 then
+		print("  keine")
+	else
+		for _, package_id in ipairs(selected_packages) do
+			print("  • " .. package_id)
+
+			for _, assignment in ipairs(
+				package_configurations[package_id]
+			) do
+				print("      " .. assignment)
+			end
+		end
+	end
+
 	print()
 
 	if not input.confirm("Dokument anlegen", true) then
@@ -153,10 +391,15 @@ local function create_document(root)
 
 	print("\nStarter wird übernommen …\n")
 
-	local ok, error_message = starter.create(starter_source(), destination)
+	local ok, error_message = starter.create(
+		starter_source(),
+		destination
+	)
 
 	if not ok then
-		print_error(error_message or "Das Dokument konnte nicht angelegt werden.")
+		print_error(
+			error_message or "Das Dokument konnte nicht angelegt werden."
+		)
 		wait_for_enter()
 		return nil
 	end
@@ -164,9 +407,52 @@ local function create_document(root)
 	local document = filesystem.inspect_document(destination)
 
 	if not document then
-		print_error("Der Starter wurde kopiert, aber darin wurde " .. "keine LDL-Startdatei gefunden.")
+		print_error(
+			"Der Starter wurde kopiert, aber darin wurde "
+				.. "keine LDL-Startdatei gefunden."
+		)
 		wait_for_enter()
 		return nil
+	end
+
+	local manifest_ok, manifest_error = loclass.update_manifest(
+		document.entry_file,
+		title
+	)
+
+	if not manifest_ok then
+		print_error(
+			manifest_error or "Das Manifest konnte nicht aktualisiert werden."
+		)
+		print("Das Dokument wurde dennoch angelegt: " .. destination)
+		wait_for_enter()
+		return document
+	end
+
+	for _, package_id in ipairs(selected_packages) do
+		local package_ok, package_write_error = loclass.set_package(
+			document.entry_file,
+			package_id,
+			package_configurations[package_id]
+		)
+
+		if not package_ok then
+			print_error(
+				package_write_error
+					or (
+						"Package "
+						.. package_id
+						.. " konnte nicht konfiguriert werden."
+					)
+			)
+			print(
+				"Das Dokument wurde angelegt, ist aber noch nicht "
+					.. "vollständig konfiguriert: "
+					.. destination
+			)
+			wait_for_enter()
+			return document
+		end
 	end
 
 	print("\nDokument wurde angelegt: " .. destination)
@@ -199,6 +485,8 @@ local function document_menu(document)
 
 		if action == "open" then
 			open_document(document)
+		elseif action == "manifest" then
+			show_manifest(document)
 		elseif action == "build" then
 			build_document(document)
 		elseif action == "output" then
@@ -283,6 +571,11 @@ function M.run(arguments)
 		return 1
 	end
 
+	if not process.command_exists("jq") then
+		print_error("jq wurde nicht gefunden.")
+		return 1
+	end
+
 	local requested_root, root_source = resolve_requested_root(arguments)
 
 	if root_source == "handled" then
@@ -296,11 +589,18 @@ function M.run(arguments)
 	local root = filesystem.absolute_path(requested_root)
 
 	if not root or not filesystem.is_directory(root) then
-		print_error(string.format("Dokument-Root existiert nicht: %s", tostring(requested_root)))
+		print_error(
+			string.format(
+				"Dokument-Root existiert nicht: %s",
+				tostring(requested_root)
+			)
+		)
 
 		if root_source == "saved" then
 			io.stderr:write(
-				"Das gespeicherte Root kann mit " .. "`loclass-cockpit --forget-root` " .. "entfernt werden.\n"
+				"Das gespeicherte Root kann mit "
+					.. "`loclass-cockpit --forget-root` "
+					.. "entfernt werden.\n"
 			)
 		end
 
@@ -311,7 +611,10 @@ function M.run(arguments)
 		local ok, error_message = config.save_root(root)
 
 		if not ok then
-			print_error(error_message or "Das Dokument-Root konnte nicht gespeichert werden.")
+			print_error(
+				error_message
+					or "Das Dokument-Root konnte nicht gespeichert werden."
+			)
 			return 1
 		end
 	end
@@ -320,7 +623,9 @@ function M.run(arguments)
 		local documents, error_message = filesystem.discover_documents(root)
 
 		if not documents then
-			print_error(error_message or "Dokumente konnten nicht gelesen werden.")
+			print_error(
+				error_message or "Dokumente konnten nicht gelesen werden."
+			)
 			return 1
 		end
 
@@ -337,6 +642,8 @@ function M.run(arguments)
 
 		if item.kind == "new" then
 			create_document(root)
+		elseif item.kind == "packages" then
+			show_packages()
 		elseif item.kind == "document" then
 			local result = document_menu(item.document)
 

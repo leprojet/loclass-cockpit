@@ -59,10 +59,14 @@ local function document_label(document)
 	end
 
 	if #markers == 0 then
-		return document.name
+		return "▶ " .. document.name
 	end
 
-	return string.format("%-36s [%s]", document.name, table.concat(markers, ", "))
+	return string.format(
+		"▶ %-34s [%s]",
+		document.name,
+		table.concat(markers, ", ")
+	)
 end
 
 function M.choose_root_item(documents)
@@ -73,15 +77,24 @@ function M.choose_root_item(documents)
 	end
 
 	file:write("＋ Neues Dokument\tnew\n")
+	file:write("Installierte Packages anzeigen\tpackages\n")
 
 	for _, document in ipairs(documents) do
-		file:write(document_label(document), "\tdocument:", document.directory, "\n")
+		file:write(
+			document_label(document),
+			"\tdocument:",
+			document.directory,
+			"\n"
+		)
 	end
 
 	file:write("Cockpit beenden\tquit\n")
 	file:close()
 
-	local selection, picker_error = run_fzf(temporary_path, "loclass-cockpit › ")
+	local selection, picker_error = run_fzf(
+		temporary_path,
+		"loclass-cockpit › "
+	)
 
 	if not selection then
 		return nil, picker_error
@@ -94,15 +107,15 @@ function M.choose_root_item(documents)
 	end
 
 	if value == "new" then
-		return {
-			kind = "new",
-		}
+		return { kind = "new" }
+	end
+
+	if value == "packages" then
+		return { kind = "packages" }
 	end
 
 	if value == "quit" then
-		return {
-			kind = "quit",
-		}
+		return { kind = "quit" }
 	end
 
 	local directory = value:match("^document:(.+)$")
@@ -123,6 +136,103 @@ function M.choose_root_item(documents)
 	return nil, "Das ausgewählte Dokument wurde nicht gefunden."
 end
 
+function M.choose_packages(packages)
+	if #packages == 0 then
+		return {}
+	end
+
+	local temporary_path, file, error_message = create_temporary_file()
+
+	if not file then
+		return nil, error_message
+	end
+
+	for _, package_id in ipairs(packages) do
+		file:write(package_id, "\n")
+	end
+
+	file:close()
+
+	local command = table.concat({
+		"fzf",
+		"--multi",
+		"--prompt=" .. process.shell_quote("Packages › "),
+		"--header=" .. process.shell_quote(
+			"Tab: auswählen · Enter: übernehmen · Esc: keine Packages"
+		),
+		"--border",
+		"--height=80%",
+		"--layout=reverse",
+		"<",
+		process.shell_quote(temporary_path),
+	}, " ")
+
+	local selection, picker_error, exit_code = process.capture(command)
+
+	os.remove(temporary_path)
+
+	if exit_code == 1 or exit_code == 130 then
+		return {}
+	end
+
+	if not selection then
+		return nil, picker_error
+	end
+
+	local selected_packages = {}
+
+	for line in selection:gmatch("[^\r\n]+") do
+		local package_id = line:match("^%s*(.-)%s*$")
+
+		if package_id ~= "" then
+			table.insert(selected_packages, package_id)
+		end
+	end
+
+	table.sort(selected_packages)
+
+	return selected_packages
+end
+
+function M.choose_value(label, values, required)
+	local temporary_path, file, error_message = create_temporary_file()
+
+	if not file then
+		return nil, error_message
+	end
+
+	if not required then
+		file:write("Nicht setzen\t__skip__\n")
+	end
+
+	for _, value in ipairs(values) do
+		file:write(value, "\t", value, "\n")
+	end
+
+	file:close()
+
+	local selection, picker_error = run_fzf(
+		temporary_path,
+		label .. " › "
+	)
+
+	if not selection then
+		return nil, picker_error
+	end
+
+	local _, value = selection:match("^([^\t]+)\t(.+)$")
+
+	if not value then
+		return nil, "Die Feldauswahl konnte nicht ausgewertet werden."
+	end
+
+	if value == "__skip__" then
+		return ""
+	end
+
+	return value
+end
+
 function M.choose_action(document)
 	local temporary_path, file, error_message = create_temporary_file()
 
@@ -131,6 +241,7 @@ function M.choose_action(document)
 	end
 
 	file:write("Im Editor öffnen\topen\n")
+	file:write("Manifest anzeigen\tmanifest\n")
 
 	if document.runner then
 		file:write("Dokument bauen\tbuild\n")
@@ -144,7 +255,10 @@ function M.choose_action(document)
 	file:write("Cockpit beenden\tquit\n")
 	file:close()
 
-	local selection, picker_error = run_fzf(temporary_path, document.name .. " › ")
+	local selection, picker_error = run_fzf(
+		temporary_path,
+		document.name .. " › "
+	)
 
 	if not selection then
 		return nil, picker_error
