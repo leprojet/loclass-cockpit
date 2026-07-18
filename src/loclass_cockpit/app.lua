@@ -170,16 +170,16 @@ local function show_manifest(document)
 	wait_for_enter()
 end
 
-local function collect_boolean_value(field)
+local function collect_boolean_value(field, current_value)
 	if field.required then
-		local enabled = input.confirm(field.label, false)
+		local default_value = current_value == "true"
+		local enabled = input.confirm(field.label, default_value)
 
 		return enabled and "true" or "false"
 	end
 
-	local value = input.prompt(
-		field.label .. " (true/false, leer = nicht setzen)"
-	)
+	local prompt = field.label .. " (true/false, leer = nicht ändern)"
+	local value = input.prompt(prompt, current_value)
 
 	if value == nil then
 		return ""
@@ -195,26 +195,31 @@ local function collect_boolean_value(field)
 	return value
 end
 
-local function collect_field_value(field)
+local function collect_field_value(field, current_value)
 	if field.field_type == "choice" then
 		return picker.choose_value(
 			field.label,
 			field.choices,
-			field.required
+			field.required,
+			current_value
 		)
 	end
 
 	if field.field_type == "boolean" then
-		return collect_boolean_value(field)
+		return collect_boolean_value(field, current_value)
 	end
 
 	local suffix = ""
 
 	if not field.required then
-		suffix = " (leer = nicht setzen)"
+		if current_value and current_value ~= "" then
+			suffix = " (leer = aktuellen Wert behalten)"
+		else
+			suffix = " (leer = nicht setzen)"
+		end
 	end
 
-	local value = input.prompt(field.label .. suffix)
+	local value = input.prompt(field.label .. suffix, current_value)
 
 	if value == nil then
 		if field.required then
@@ -230,7 +235,10 @@ local function collect_field_value(field)
 	return value
 end
 
-local function collect_package_configuration(package_id)
+local function collect_package_configuration(
+	package_id,
+	current_configuration
+)
 	local fields, schema_error = loclass.describe_package(package_id)
 
 	if not fields then
@@ -238,9 +246,14 @@ local function collect_package_configuration(package_id)
 	end
 
 	local assignments = {}
+	current_configuration = current_configuration or {}
 
 	for _, field in ipairs(fields) do
-		local value, value_error = collect_field_value(field)
+		local current_value = current_configuration[field.name]
+		local value, value_error = collect_field_value(
+			field,
+			current_value
+		)
 
 		if value_error then
 			return nil, value_error
@@ -281,6 +294,366 @@ local function collect_package_configurations(package_ids)
 	end
 
 	return configurations
+end
+
+local function configured_package_ids(packages)
+	local package_ids = {}
+
+	for _, package in ipairs(packages) do
+		table.insert(package_ids, package.package_id)
+	end
+
+	return package_ids
+end
+
+local function package_id_set(packages)
+	local configured = {}
+
+	for _, package in ipairs(packages) do
+		configured[package.package_id] = true
+	end
+
+	return configured
+end
+
+local function show_document_packages(document)
+	local packages, error_message = loclass.configured_packages(
+		document.entry_file
+	)
+
+	if not packages then
+		print_error(
+			error_message
+				or "Konfigurierte Packages konnten nicht gelesen werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	print()
+	print("Packages: " .. document.name)
+	print(string.rep("-", 10 + #document.name))
+
+	if #packages == 0 then
+		print("Keine Packages konfiguriert.")
+	else
+		for _, package in ipairs(packages) do
+			print("  • " .. package.package_id)
+			print("      " .. package.configuration)
+		end
+	end
+
+	wait_for_enter()
+end
+
+local function add_document_package(document)
+	local installed, installed_error = loclass.list_packages()
+
+	if not installed then
+		print_error(
+			installed_error
+				or "Installierte Packages konnten nicht abgefragt werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	local configured, configured_error = loclass.configured_packages(
+		document.entry_file
+	)
+
+	if not configured then
+		print_error(
+			configured_error
+				or "Konfigurierte Packages konnten nicht gelesen werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	local configured_set = package_id_set(configured)
+	local available = {}
+
+	for _, package_id in ipairs(installed) do
+		if not configured_set[package_id] then
+			table.insert(available, package_id)
+		end
+	end
+
+	if #available == 0 then
+		print("\nAlle installierten Packages sind bereits konfiguriert.")
+		wait_for_enter()
+		return
+	end
+
+	local package_id, picker_error = picker.choose_package(
+		available,
+		"Package hinzufügen › "
+	)
+
+	if picker_error then
+		print_error(picker_error)
+		wait_for_enter()
+		return
+	end
+
+	if not package_id then
+		return
+	end
+
+	local assignments, configuration_error =
+		collect_package_configuration(package_id)
+
+	if not assignments then
+		print_error(
+			configuration_error
+				or "Die Package-Konfiguration ist fehlgeschlagen."
+		)
+		wait_for_enter()
+		return
+	end
+
+	print()
+	print("Package: " .. package_id)
+
+	if #assignments == 0 then
+		print("Konfiguration: leer")
+	else
+		print("Konfiguration:")
+
+		for _, assignment in ipairs(assignments) do
+			print("  • " .. assignment)
+		end
+	end
+
+	print()
+
+	if not input.confirm("Package hinzufügen", true) then
+		print("\nAbgebrochen.")
+		wait_for_enter()
+		return
+	end
+
+	local added, add_error = loclass.add_package(
+		document.entry_file,
+		package_id
+	)
+
+	if not added then
+		print_error(
+			add_error or "Das Package konnte nicht hinzugefügt werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	local configured_ok, set_error = loclass.set_package(
+		document.entry_file,
+		package_id,
+		assignments
+	)
+
+	if not configured_ok then
+		loclass.remove_package(document.entry_file, package_id)
+		print_error(
+			set_error
+				or "Das Package konnte nicht konfiguriert werden."
+		)
+		print("Die unvollständige Package-Aktivierung wurde zurückgenommen.")
+		wait_for_enter()
+		return
+	end
+
+	print("\nPackage wurde hinzugefügt: " .. package_id)
+	wait_for_enter()
+end
+
+local function configure_document_package(document)
+	local packages, error_message = loclass.configured_packages(
+		document.entry_file
+	)
+
+	if not packages then
+		print_error(
+			error_message
+				or "Konfigurierte Packages konnten nicht gelesen werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	if #packages == 0 then
+		print("\nDieses Dokument verwendet noch keine Packages.")
+		wait_for_enter()
+		return
+	end
+
+	local package_id, picker_error = picker.choose_package(
+		configured_package_ids(packages),
+		"Package konfigurieren › "
+	)
+
+	if picker_error then
+		print_error(picker_error)
+		wait_for_enter()
+		return
+	end
+
+	if not package_id then
+		return
+	end
+
+	local current_configuration, configuration_read_error =
+		loclass.package_configuration(
+			document.entry_file,
+			package_id
+		)
+
+	if not current_configuration then
+		print_error(
+			configuration_read_error
+				or "Die Package-Konfiguration konnte nicht gelesen werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	local assignments, configuration_error =
+		collect_package_configuration(
+			package_id,
+			current_configuration
+		)
+
+	if not assignments then
+		print_error(
+			configuration_error
+				or "Die Package-Konfiguration ist fehlgeschlagen."
+		)
+		wait_for_enter()
+		return
+	end
+
+	local configured_ok, set_error = loclass.set_package(
+		document.entry_file,
+		package_id,
+		assignments
+	)
+
+	if not configured_ok then
+		print_error(
+			set_error
+				or "Das Package konnte nicht konfiguriert werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	print("\nPackage wurde aktualisiert: " .. package_id)
+	wait_for_enter()
+end
+
+local function remove_document_package(document)
+	local packages, error_message = loclass.configured_packages(
+		document.entry_file
+	)
+
+	if not packages then
+		print_error(
+			error_message
+				or "Konfigurierte Packages konnten nicht gelesen werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	if #packages == 0 then
+		print("\nDieses Dokument verwendet noch keine Packages.")
+		wait_for_enter()
+		return
+	end
+
+	local package_id, picker_error = picker.choose_package(
+		configured_package_ids(packages),
+		"Package entfernen › "
+	)
+
+	if picker_error then
+		print_error(picker_error)
+		wait_for_enter()
+		return
+	end
+
+	if not package_id then
+		return
+	end
+
+	print()
+
+	if not input.confirm(
+		"Package " .. package_id .. " wirklich entfernen",
+		false
+	) then
+		print("\nAbgebrochen.")
+		wait_for_enter()
+		return
+	end
+
+	local removed, remove_error = loclass.remove_package(
+		document.entry_file,
+		package_id
+	)
+
+	if not removed then
+		print_error(
+			remove_error or "Das Package konnte nicht entfernt werden."
+		)
+		wait_for_enter()
+		return
+	end
+
+	print("\nPackage wurde entfernt: " .. package_id)
+	wait_for_enter()
+end
+
+local function manage_document_packages(document)
+	while true do
+		local packages, error_message = loclass.configured_packages(
+			document.entry_file
+		)
+
+		if not packages then
+			print_error(
+				error_message
+					or "Konfigurierte Packages konnten nicht gelesen werden."
+			)
+			wait_for_enter()
+			return
+		end
+
+		local action, picker_error = picker.choose_package_action(
+			document.name,
+			#packages
+		)
+
+		if picker_error then
+			print_error(picker_error)
+			return
+		end
+
+		if not action or action == "back" then
+			return
+		end
+
+		if action == "show" then
+			show_document_packages(document)
+		elseif action == "add" then
+			add_document_package(document)
+		elseif action == "configure" then
+			configure_document_package(document)
+		elseif action == "remove" then
+			remove_document_package(document)
+		end
+	end
 end
 
 local function create_document(root)
@@ -430,13 +803,21 @@ local function create_document(root)
 	end
 
 	for _, package_id in ipairs(selected_packages) do
-		local package_ok, package_write_error = loclass.set_package(
+		local package_ok, package_write_error = loclass.add_package(
 			document.entry_file,
-			package_id,
-			package_configurations[package_id]
+			package_id
 		)
 
+		if package_ok then
+			package_ok, package_write_error = loclass.set_package(
+				document.entry_file,
+				package_id,
+				package_configurations[package_id]
+			)
+		end
+
 		if not package_ok then
+			loclass.remove_package(document.entry_file, package_id)
 			print_error(
 				package_write_error
 					or (
@@ -487,6 +868,8 @@ local function document_menu(document)
 			open_document(document)
 		elseif action == "manifest" then
 			show_manifest(document)
+		elseif action == "packages" then
+			manage_document_packages(document)
 		elseif action == "build" then
 			build_document(document)
 		elseif action == "output" then

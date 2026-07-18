@@ -13,8 +13,8 @@ local function create_temporary_file()
 	return temporary_path, file
 end
 
-local function run_fzf(temporary_path, prompt)
-	local command = table.concat({
+local function run_fzf(temporary_path, prompt, header)
+	local command_parts = {
 		"fzf",
 		"--delimiter='\\t'",
 		"--with-nth=1",
@@ -22,11 +22,21 @@ local function run_fzf(temporary_path, prompt)
 		"--border",
 		"--height=80%",
 		"--layout=reverse",
-		"<",
-		process.shell_quote(temporary_path),
-	}, " ")
+	}
 
-	local selection, error_message, exit_code = process.capture(command)
+	if header and header ~= "" then
+		table.insert(
+			command_parts,
+			"--header=" .. process.shell_quote(header)
+		)
+	end
+
+	table.insert(command_parts, "<")
+	table.insert(command_parts, process.shell_quote(temporary_path))
+
+	local selection, error_message, exit_code = process.capture(
+		table.concat(command_parts, " ")
+	)
 
 	os.remove(temporary_path)
 
@@ -45,6 +55,16 @@ local function run_fzf(temporary_path, prompt)
 	end
 
 	return selection
+end
+
+local function selected_value(selection, error_message)
+	local _, value = selection:match("^([^\t]+)\t(.+)$")
+
+	if not value then
+		return nil, error_message
+	end
+
+	return value
 end
 
 local function document_label(document)
@@ -100,10 +120,13 @@ function M.choose_root_item(documents)
 		return nil, picker_error
 	end
 
-	local _, value = selection:match("^([^\t]+)\t(.+)$")
+	local value, value_error = selected_value(
+		selection,
+		"Die Auswahl konnte nicht ausgewertet werden."
+	)
 
 	if not value then
-		return nil, "Die Auswahl konnte nicht ausgewertet werden."
+		return nil, value_error
 	end
 
 	if value == "new" then
@@ -194,7 +217,39 @@ function M.choose_packages(packages)
 	return selected_packages
 end
 
-function M.choose_value(label, values, required)
+function M.choose_package(packages, prompt)
+	if #packages == 0 then
+		return nil
+	end
+
+	local temporary_path, file, error_message = create_temporary_file()
+
+	if not file then
+		return nil, error_message
+	end
+
+	for _, package_id in ipairs(packages) do
+		file:write(package_id, "\t", package_id, "\n")
+	end
+
+	file:close()
+
+	local selection, picker_error = run_fzf(
+		temporary_path,
+		prompt or "Package › "
+	)
+
+	if not selection then
+		return nil, picker_error
+	end
+
+	return selected_value(
+		selection,
+		"Die Package-Auswahl konnte nicht ausgewertet werden."
+	)
+end
+
+function M.choose_value(label, values, required, current_value)
 	local temporary_path, file, error_message = create_temporary_file()
 
 	if not file then
@@ -202,28 +257,55 @@ function M.choose_value(label, values, required)
 	end
 
 	if not required then
-		file:write("Nicht setzen\t__skip__\n")
+		local skip_label = "Nicht setzen"
+
+		if current_value and current_value ~= "" then
+			skip_label = "Aktuellen Wert beibehalten"
+		end
+
+		file:write(skip_label, "\t__skip__\n")
+	end
+
+	if current_value and current_value ~= "" then
+		file:write(
+			current_value,
+			"  [aktuell]\t",
+			current_value,
+			"\n"
+		)
 	end
 
 	for _, value in ipairs(values) do
-		file:write(value, "\t", value, "\n")
+		if value ~= current_value then
+			file:write(value, "\t", value, "\n")
+		end
 	end
 
 	file:close()
 
+	local header
+
+	if current_value and current_value ~= "" then
+		header = "Aktueller Wert: " .. current_value
+	end
+
 	local selection, picker_error = run_fzf(
 		temporary_path,
-		label .. " › "
+		label .. " › ",
+		header
 	)
 
 	if not selection then
 		return nil, picker_error
 	end
 
-	local _, value = selection:match("^([^\t]+)\t(.+)$")
+	local value, value_error = selected_value(
+		selection,
+		"Die Feldauswahl konnte nicht ausgewertet werden."
+	)
 
 	if not value then
-		return nil, "Die Feldauswahl konnte nicht ausgewertet werden."
+		return nil, value_error
 	end
 
 	if value == "__skip__" then
@@ -242,6 +324,7 @@ function M.choose_action(document)
 
 	file:write("Im Editor öffnen\topen\n")
 	file:write("Manifest anzeigen\tmanifest\n")
+	file:write("Packages verwalten\tpackages\n")
 
 	if document.runner then
 		file:write("Dokument bauen\tbuild\n")
@@ -264,13 +347,43 @@ function M.choose_action(document)
 		return nil, picker_error
 	end
 
-	local _, action = selection:match("^([^\t]+)\t(.+)$")
+	return selected_value(
+		selection,
+		"Die Aktion konnte nicht ausgewertet werden."
+	)
+end
 
-	if not action then
-		return nil, "Die Aktion konnte nicht ausgewertet werden."
+function M.choose_package_action(document_name, configured_count)
+	local temporary_path, file, error_message = create_temporary_file()
+
+	if not file then
+		return nil, error_message
 	end
 
-	return action
+	file:write("Konfigurierte Packages anzeigen\tshow\n")
+	file:write("Package hinzufügen\tadd\n")
+
+	if configured_count > 0 then
+		file:write("Package konfigurieren\tconfigure\n")
+		file:write("Package entfernen\tremove\n")
+	end
+
+	file:write("Zurück zum Dokument\tback\n")
+	file:close()
+
+	local selection, picker_error = run_fzf(
+		temporary_path,
+		document_name .. " › Packages › "
+	)
+
+	if not selection then
+		return nil, picker_error
+	end
+
+	return selected_value(
+		selection,
+		"Die Package-Aktion konnte nicht ausgewertet werden."
+	)
 end
 
 return M
