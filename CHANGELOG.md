@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0] - 2026-07-23
+
+### Hinzugefügt
+
+- Unterstützung für den eigenständigen `template/`-Bereich von
+  `loclass-starter`.
+- Sicheres temporäres Checkout für entfernte Starter-Quellen.
+
+### Geändert
+
+- Neue Dokumente enthalten nur noch die Endanwender-Vorlage und keine
+  Repository-, Entwicklungs-, Test- oder Beispielinhalte.
+- Ältere Starter ohne `template/` bleiben als Fallback weiterhin nutzbar.
+
 Alle wesentlichen Änderungen an `loclass-cockpit` werden in dieser Datei
 dokumentiert.
 

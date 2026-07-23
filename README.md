@@ -16,10 +16,10 @@ komplexe oder automatisierte Arbeitsabläufe.
 Aktuelle Version:
 
 ```text
-0.1.0
+0.2.0
 ```
 
-Version `0.1.0` deckt den grundlegenden Arbeitsablauf ab:
+Version `0.2.0` deckt den aktuellen Arbeitsablauf ab:
 
 - Dokument-Root auswählen
 - vorhandene Dokumente finden
